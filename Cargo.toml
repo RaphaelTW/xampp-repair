@@ -1,0 +1,23 @@
+[package]
+name = "xampp-repair"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+description = "Aplicativo leve para Windows que automatiza o reparo do Apache e do MySQL no XAMPP."
+license = "MIT"
+repository = "https://github.com/RaphaelTW/xampp-repair"
+readme = "README.md"
+keywords = ["xampp", "mysql", "apache", "windows", "repair"]
+categories = ["gui", "filesystem"]
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.15"
+chrono = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

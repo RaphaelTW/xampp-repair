@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows / format, tests, clippy, release
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stable Rust and development components
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable-x86_64-pc-windows-msvc fmt --check
+      - name: Run tests against temporary fixtures
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked
+      - name: Check lints
+        run: cargo +stable-x86_64-pc-windows-msvc clippy --locked --all-targets -- -D warnings
+      - name: Build Windows release executable
+        run: cargo +stable-x86_64-pc-windows-msvc build --release --locked
