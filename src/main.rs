@@ -19,6 +19,7 @@ struct App {
     path: String,
     apache: bool,
     mysql: bool,
+    simple_mysql: bool,
     busy: bool,
     lines: Vec<String>,
     rx: Option<Receiver<Event>>,
@@ -42,6 +43,7 @@ impl App {
             path,
             apache: false,
             mysql: false,
+            simple_mysql: false,
             busy: false,
             lines: vec![],
             rx: None,
@@ -50,7 +52,7 @@ impl App {
             _instance: instance,
         }
     }
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, ctx: &egui::Context, diagnose_only: bool) {
         let root = PathBuf::from(self.path.trim());
         if let Err(e) = repair::validate_root(&root) {
             self.lines = vec![e];
@@ -84,7 +86,8 @@ impl App {
         self.lines.clear();
         self.result = None;
         self.log_path = Some(log_path);
-        let (apache, mysql) = (self.apache, self.mysql);
+        let (apache, mysql) = (self.apache && !diagnose_only, self.mysql && !diagnose_only);
+        let simple_mysql = self.simple_mysql;
         let ctx = ctx.clone();
         thread::spawn(move || {
             let mut log = |text: String| {
@@ -97,16 +100,44 @@ impl App {
             };
             log(format!("XAMPP: {}", root.display()));
             let mut ok = true;
+            if diagnose_only {
+                match repair::mysql_running() {
+                    Ok(true) => log("MySQL/MariaDB em execução no Windows. Este diagnóstico é somente de leitura; as mensagens do log podem descrever uma tentativa anterior.".into()),
+                    Ok(false) => log("Nenhum processo MySQL/MariaDB detectado no Windows.".into()),
+                    Err(e) => log(format!("Não foi possível determinar o estado atual dos processos: {e}")),
+                }
+                match repair::diagnose_mysql(&root) {
+                    Ok(diagnosis) => {
+                        log(diagnosis.message().into());
+                        if diagnosis.old_tablespaces {
+                            log("Aviso adicional: há referências InnoDB a arquivos de tabelas ausentes.".into());
+                        }
+                        log("Diagnóstico somente de leitura. Se o MySQL estiver ativo, não aplique reparos. O log descreve apenas a última tentativa registrada.".into());
+                    }
+                    Err(e) => {
+                        log(format!("Diagnóstico: {e}"));
+                        ok = false;
+                    }
+                }
+            }
             if apache && let Err(e) = repair::repair_apache(&mut log) {
                 log(format!("Apache: {e}"));
                 ok = false;
             }
-            if mysql && let Err(e) = repair::repair_mysql(&root, &mut log, &repair::mysql_stopped) {
-                log(format!("MySQL: {e}"));
-                ok = false;
+            if mysql {
+                let result = if simple_mysql {
+                    log("Reparo simples: procedimento legado com mysql/backup. Ele pode misturar arquivos InnoDB de origens diferentes e não verifica a integridade do banco.".into());
+                    repair::repair_mysql_simple(&root, &mut log, &repair::mysql_stopped)
+                } else {
+                    repair::repair_mysql(&root, &mut log, &repair::mysql_stopped)
+                };
+                if let Err(e) = result {
+                    log(format!("MySQL: {e}"));
+                    ok = false;
+                }
             }
             log(if ok {
-                "Procedimento concluído. Inicie os serviços pelo painel do XAMPP."
+                "Procedimento concluído. Consulte o diagnóstico e as orientações acima."
             } else {
                 "Procedimento encerrado com erro. Consulte os detalhes acima."
             }
@@ -137,8 +168,8 @@ impl eframe::App for App {
         }
         egui::CentralPanel::default().show(ctx,|ui| {
             ui.add_space(8.0);
-            ui.heading("XAMPP Repair");
-            ui.label("Repare o Apache ou prepare a recuperação dos arquivos do MySQL.");
+            ui.heading(concat!("XAMPP Repair v", env!("CARGO_PKG_VERSION")));
+            ui.label("Diagnostique o MySQL e recupere falhas Aria com uma cópia completa de segurança.");
             ui.add_space(16.0);
             ui.add_enabled_ui(!self.busy,|ui| {
                 ui.label("Pasta de instalação do XAMPP");
@@ -153,14 +184,24 @@ impl eframe::App for App {
                 if self.apache { ui.label("Apache: para o WAS e serviços dependentes (IIS), como net stop was /y."); }
                 if self.mysql {
                     ui.label("MySQL: pare o MySQL no XAMPP antes de continuar e mantenha-o parado durante o reparo.");
-                    ui.label("Copia backup sem ibdata1, preserva suas pastas de bancos e usa o ibdata1 original.");
-                    ui.colored_label(egui::Color32::from_rgb(235,185,90),"A pasta original será mantida. Esse procedimento não garante recuperar bancos corrompidos.");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.simple_mysql, false, "Reparo inteligente (recomendado)");
+                        ui.radio_value(&mut self.simple_mysql, true, "Reparo simples (com backup)");
+                    });
+                    if self.simple_mysql {
+                        ui.label("Procedimento antigo: usa mysql/backup, suas pastas de bancos e o ibdata1 original.");
+                        ui.colored_label(egui::Color32::from_rgb(235,185,90),"Pode gerar inconsistências InnoDB. Preserva a original; inicie e confira o MySQL manualmente.");
+                    } else {
+                        ui.label("Diagnostica, recupera Aria em cópia completa e tenta iniciar o MySQL automaticamente.");
+                        ui.label("Preserva os arquivos InnoDB. Erros sem tratamento seguro são informados sem reparo automático.");
+                    }
                 }
                 ui.add_space(12.0);
-                if ui.add_enabled(self.apache||self.mysql,egui::Button::new("Reparar selecionados").min_size(egui::vec2(190.0,36.0))).clicked(){self.start(ctx);}
+                if ui.button("Diagnosticar MySQL (somente leitura)").clicked() { self.start(ctx, true); }
+                if ui.add_enabled(self.apache||self.mysql,egui::Button::new("Reparar selecionados").min_size(egui::vec2(190.0,36.0))).clicked(){self.start(ctx, false);}
             });
             if self.busy { ui.horizontal(|ui|{ui.spinner();ui.label("Trabalhando… aguarde a conclusão antes de iniciar os serviços ou fechar o programa.");}); }
-            if let Some(ok)=self.result { ui.colored_label(if ok{egui::Color32::LIGHT_GREEN}else{egui::Color32::LIGHT_RED},if ok{"Procedimento concluído. Teste o início pelo painel do XAMPP."}else{"Houve um erro. Veja os detalhes abaixo."}); }
+            if let Some(ok)=self.result { ui.colored_label(if ok{egui::Color32::LIGHT_GREEN}else{egui::Color32::LIGHT_RED},if ok{"Concluído. Confira o diagnóstico e as orientações abaixo."}else{"Houve um erro. Veja os detalhes abaixo."}); }
             ui.add_space(12.0); ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Detalhes do procedimento");
